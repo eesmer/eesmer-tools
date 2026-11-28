@@ -1,5 +1,13 @@
 #!/bin/bash
 
+# ---------------------------------------------------------
+# CheckTheLinux
+# This Bash script checks Linux servers before updates and maintenance.
+# It lists available package updates and checks the internet connection
+# and access to package repositories.
+# It works with Linux distributions that use APT, including Ubuntu and Debian.
+# ---------------------------------------------------------
+
 set -uo pipefail
 
 upgrade_options=(--with-new-pkgs --no-remove -o APT::Get::Assume-Yes=false)
