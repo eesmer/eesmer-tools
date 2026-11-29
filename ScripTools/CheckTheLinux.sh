@@ -10,6 +10,11 @@
 
 set -uo pipefail
 
+refresh=0
+declare -a candidates=() defaults=() curl_options=(
+    --disable --fail --silent --show-error --location
+    --proto '=http,https' --proto-redir '=http,https' --connect-timeout 5
+)
 upgrade_options=(--with-new-pkgs --no-remove -o APT::Get::Assume-Yes=false)
 testfile_url="https://esmerkan.com/fileserver/linux-enterprise/download-testfile.bin"
 
@@ -54,38 +59,45 @@ fail() {
 }
 
 detect_distro() {
-    if [[ ! -f /etc/os-release || ! -r /etc/os-release ]]; then
-        fail "Distro Info can not be read. Distro is not supported."
-    fi
-    . /etc/os-release || fail "Distro Info can not be read. Distro is not supported."
-    case ${ID:-} in
-        ubuntu|debian) ;;
-        *) fail "Distro is not supported (${ID:-unknown})." ;;
-    esac
-    (( EUID == 0 )) || fail "This operation requires root/sudo privileges."
-    arch=$(dpkg --print-architecture) || fail "Package arch. could not be determined."
-    codename=${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}
-    printf 'Distro: %s | Codename: %s | Arch.: %s\n' \
-        "${PRETTY_NAME:-$ID}" "${codename:-unknown}" "$arch"
-    local status
-    if timeout --kill-after=5s 60s apt-get \
-        -o Acquire::http::Timeout=5 \
-        -o Acquire::https::Timeout=5 \
-        -o Acquire::Retries=0 \
-        -o APT::Update::Error-Mode=any \
-        update; then
-        printf 'APT indexes refreshed/updated.\n'
-    else
-        status=$?
-        case $status in
-            124|137) fail "Indexes refresh timed out.(Exit Code: $status)." ;;
-            *) fail "Indexes refresh failed (Exit Code: $status)." ;;
-        esac
-    fi
+if [[ ! -f /etc/os-release || ! -r /etc/os-release ]]; then
+	fail "Distro Info can not be read. Distro is not supported."
+fi
+. /etc/os-release || fail "Distro Info can not be read. Distro is not supported."
+case ${ID:-} in
+	ubuntu|debian) ;;
+	*) fail "Distro is not supported (${ID:-unknown})." ;;
+esac
+(( EUID == 0 )) || fail "This operation requires root/sudo privileges."
+arch=$(dpkg --print-architecture) || fail "Package arch. could not be determined."
+codename=${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}
+echo "==${WHITE}Distro Info${RESET}=="
+echo "${WHITE}-----------------------------------${RESET}"
+printf 'Distro: %s | Codename: %s | Architecture: %s\n' "${PRETTY_NAME:-$ID}" "${codename:-unknown}" "$arch"
 }
 
 check_indexes() {
+echo ""
 detect_distro
+echo ""
+echo "== ${WHITE}APT Index Refresh Test ${RESET}=="
+echo "${WHITE}-----------------------------------${RESET}"
+
+local status
+if timeout --kill-after=5s 60s apt-get \
+	-o Acquire::http::Timeout=5 \
+	-o Acquire::https::Timeout=5 \
+	-o Acquire::Retries=0 \
+	-o APT::Update::Error-Mode=any \
+	update; then
+	printf 'APT indexes refreshed/updated.\n'
+else
+	status=$?
+	case $status in
+		124|137) fail "Indexes refresh timed out.(Exit Code: $status)." ;;
+		*) fail "Indexes refresh failed (Exit Code: $status)." ;;
+	esac
+fi
+
 work=$(mktemp -d) || fail 'Could not create Temp Directory.'
     mkdir -p "$work/archives/partial"
     if ((refresh)); then
@@ -110,6 +122,66 @@ work=$(mktemp -d) || fail 'Could not create Temp Directory.'
 pause
 }
 
+repo_test() {
+local target measurement http first total bytes speed redirect attempt
+local status=0
+local -a speeds=()
+local -a targets=(
+'https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz'
+'https://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64/Packages.xz'
+)
+local max_size_mb=100
+local max_time=120
+
+echo ""
+echo "== ${WHITE}Repository Access Test ${RESET}=="
+echo "${WHITE}-----------------------------------${RESET}"
+
+if ! command -v curl >/dev/null 2>&1; then
+        printf 'WARNING: curl package is required.\n' >&2
+        return 1
+fi
+for target in "${targets[@]}"; do
+printf '\nTarget: %s\n' "$target"
+speeds=()
+for attempt in 1 2 3; do
+if measurement=$(LC_ALL=C curl --disable --silent --show-error \
+        --proto '=https' --connect-timeout 5 --max-time "$max_time" \
+        --max-filesize "$((max_size_mb * 1000 * 1000))" \
+        --output /dev/null \
+        --write-out '%{http_code} %{time_starttransfer} %{time_total} %{size_download} %{speed_download} %{redirect_url}' -- "$target"); then
+	read -r http first total bytes speed redirect <<<"$measurement"
+fi
+if [[ $http == 200 && $bytes =~ ^[1-9][0-9]*$ ]]; then
+	speeds+=("$speed")
+	printf '  %s. HTTP %s | First byte: %s sn | Total: %s sn | Data: %s byte\n' "$attempt" "$http" "$first" "$total" "$bytes"
+elif [[ -n $redirect ]]; then
+	printf '  %s. HTTP %s | Untracked forward: %s\n' "$attempt" "$http" "$redirect" >&2
+	status=1
+else
+	printf '  %s. Measurement is invalid | HTTP %s | Data: %s byte\n' "$attempt" "$http" "$bytes" >&2
+	status=1
+fi
+done
+printf 'Successful Measurement: %s/3\n' "${#speeds[@]}"
+if ((${#speeds[@]} > 0)); then
+	printf '%s\n' "${speeds[@]}" | LC_ALL=C sort -n | LC_ALL=C awk '
+	{ speed[NR] = $1 }
+	END {
+	if (NR % 2) {
+		median = speed[(NR + 1) / 2]
+	} else {
+	median = (speed[NR / 2] + speed[NR / 2 + 1]) / 2
+        }
+	printf "Median Download Speed: %.2f Mbit/s\n", median * 8 / 1000000
+	}
+	'
+fi
+done
+pause
+return "$status"
+}
+
 internet_speed() {
 local url="${1:-}"
 local min_size_mb=1
@@ -128,7 +200,9 @@ local -a curl_opts=(
 --write-out '%{http_code} %{size_download} %{speed_download} %{time_starttransfer} %{time_total} %{redirect_url}'
 )
 
-printf '\n== Internet Download Test ==\n'
+echo ""
+echo "== ${WHITE}Internet Download Test ${RESET}=="
+echo "${WHITE}-----------------------------------${RESET}"
 
 if [[ $url != https://* ]]; then
         printf 'USAGE: internet_speed HTTPS_TEST_FILE_URL\n' >&2
@@ -177,6 +251,7 @@ printf "Median Internet Download Speed: %.2f Mbit/s\n", median * 8 / 1000000
 }
 ' || return 1
 ((${#speeds[@]} == 3))
+pause
 }
 
 function read_input(){
@@ -185,6 +260,7 @@ read -p "${BOLD}${WHITE}You can choose from the menu numbers${RESET} " c
 case $c in
 0)about_of ;;
 1)check_indexes ;;
+2)repo_test ;;
 3)internet_speed $testfile_url ;;
 99)exit 0 ;;
 *)
