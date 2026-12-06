@@ -16,7 +16,7 @@ declare -a candidates=() defaults=() curl_options=(
     --proto '=http,https' --proto-redir '=http,https' --connect-timeout 5
 )
 upgrade_options=(--with-new-pkgs --no-remove -o APT::Get::Assume-Yes=false)
-testfile_url="https://esmerkan.com/fileserver/linux-enterprise/download-testfile.bin"
+testfile_url="https://esmerkan.com/fileserver/linux-enterprise/download-testfile25MB.bin"
 
 RESET=$(tput sgr0)
 BOLD=$(tput bold)
