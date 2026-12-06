@@ -2,7 +2,7 @@
 
 # ---------------------------------------------------------
 # CheckTheLinux
-# This Bash script checks Linux servers before updates and maintenance.
+# This bash script checks Linux servers before updates and maintenance.
 # It lists available package updates and checks the internet connection
 # and access to package repositories.
 # It works with Linux distributions that use APT, including Ubuntu and Debian.
@@ -37,19 +37,20 @@ read -p "$message" readEnterKey
 
 function show_menu(){
 date
-echo "  ________________________________________________________ "
-echo "  ${BOLD}${CYAN}CheckTheLinux"
+echo "  ________________________________________________________________________ "
+echo "  ${BOLD}${CYAN}.:: CheckTheLinux ::."
 echo "  Linux Server Update & Maintenance Analyzer${RESET}"
-echo " |--------------------------------------------------------|"
-echo " | .:: Menu ::.                                           |"
-echo " |--------------------------------------------------------|"
-echo " | 1.Check Index                                          |"
-echo " | 2.Repository Test                                      |"
-echo " | 3.Download Speed Test                                  |"
-echo " |--------------------------------------------------------|"
-echo " | 90.Help & Usage                                        |"
-echo "   ${BOLD}${RED}${UNDERLINE}99.Exit${RESET}                "
-echo "  _________________________________________________________"
+echo " |------------------------------------------------------------------------|"
+echo " |    Update Control       |             Secure Update                    |"
+echo " |------------------------------------------------------------------------|"
+echo " | 1.Check Index           | 11.Debian Update | 21.Proxmox   Host Update  |"
+echo " | 2.Repository Test       | 12.Ubuntu Update | 22.NextCloud Host Update  |"
+echo " | 3.Download Speed Test   |                                              |"
+echo " | 4.Internet Speed Test   |                                              |"
+echo " |------------------------------------------------------------------------|"
+echo " | 90.Help & Usage                                                        |"
+echo "   ${BOLD}${RED}${UNDERLINE}99.Exit${RESET}                                "
+echo "  _________________________________________________________________________"
 echo ""
 }
 
@@ -59,25 +60,41 @@ fail() {
 }
 
 detect_distro() {
-if [[ ! -f /etc/os-release || ! -r /etc/os-release ]]; then
-	fail "Distro Info can not be read. Distro is not supported."
+if (( EUID != 0 )); then
+	printf 'This operation requires root privileges. Run it with sudo.\n' >&2
+	return 1
 fi
-. /etc/os-release || fail "Distro Info can not be read. Distro is not supported."
-case ${ID:-} in
-	ubuntu|debian) ;;
-	*) fail "Distro is not supported (${ID:-unknown})." ;;
-esac
-(( EUID == 0 )) || fail "This operation requires root/sudo privileges."
-arch=$(dpkg --print-architecture) || fail "Package arch. could not be determined."
-codename=${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}
-echo "==${WHITE}Distro Info${RESET}=="
-echo "${WHITE}-----------------------------------${RESET}"
-printf 'Distro: %s | Codename: %s | Architecture: %s\n' "${PRETTY_NAME:-$ID}" "${codename:-unknown}" "$arch"
+if [[ -f /etc/os-release && -r /etc/os-release ]] && . /etc/os-release; then
+    distro_id=${ID:-unknown}
+    if [[ $distro_id == ubuntu || $distro_id == debian ]]; then
+        arch=$(dpkg --print-architecture) || {
+            printf 'Could not determine the package architecture.\n' >&2
+            return 1
+        }
+	codename=${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}
+	# RHEL, Rockey, Oracle Linux, Suse commands will be added later.
+    else
+	printf 'Distro is not supported (%s).\n' "$distro_id" >&2
+	return 1
+    fi
+else
+	printf 'Could not read distribution information from /etc/os-release.\n' >&2
+	return 1
+fi
+
+printf '==%sDistro Info%s==\n' "$WHITE" "$RESET"
+printf '%s-----------------------------------%s\n' "$WHITE" "$RESET"
+printf 'Distro: %s | Codename: %s | Architecture: %s\n' "${PRETTY_NAME:-$distro_id}" "${codename:-unknown}" "$arch"
+return 0
 }
 
 check_indexes() {
 echo ""
-detect_distro
+if ! detect_distro; then
+	read -r -n 1 -s -p 'Press any key to return to the main menu' || true
+	printf '\n'
+	return 0
+fi
 echo ""
 echo "== ${WHITE}APT Index Refresh Test ${RESET}=="
 echo "${WHITE}-----------------------------------${RESET}"
@@ -182,7 +199,8 @@ pause
 return "$status"
 }
 
-internet_speed() {
+download_speed() {
+required_packages
 local url="${1:-}"
 local min_size_mb=1
 local max_size_mb=26
@@ -205,7 +223,7 @@ echo "== ${WHITE}Internet Download Test ${RESET}=="
 echo "${WHITE}-----------------------------------${RESET}"
 
 if [[ $url != https://* ]]; then
-        printf 'USAGE: internet_speed HTTPS_TEST_FILE_URL\n' >&2
+        printf 'USAGE: download_speed HTTPS_TEST_FILE_URL\n' >&2
         return 2
 fi
 
@@ -254,6 +272,116 @@ printf "Median Internet Download Speed: %.2f Mbit/s\n", median * 8 / 1000000
 pause
 }
 
+internet_speed() {
+required_packages
+echo ""
+echo "== ${WHITE}Internet Speed Test ${RESET}=="
+echo "${WHITE}-----------------------------------${RESET}"
+speedtest
+echo ""
+pause
+}
+
+ubuntu_upgrade() {
+    export LC_ALL=C
+    local min_system_mib=3072
+    local min_boot_mib=300
+    local max_load_per_cpu=0.80
+    local update_timeout=120
+    local path min_mib available_kib
+    local load_5m cpu_count update_status
+    local -a upgrade_opts=(--with-new-pkgs --no-remove)
+    printf '\n== Ubuntu Packages Upgrade ==\n'
+    if [[ ! -r /etc/os-release ]]; then
+        printf 'ERROR: Distro info could not be read.\n' >&2
+        return 1
+    fi
+    . /etc/os-release
+    if [[ ${ID:-} != ubuntu ]]; then
+        printf 'ERROR: This process for Ubuntu (%s).\n' \
+            "${ID:-bilinmiyor}" >&2
+        return 1
+    fi
+    if ((EUID != 0)); then
+        printf 'ERROR: roo/sudo privileges are required.\n' >&2
+        return 1
+    fi
+    printf 'Distro: %s\n' "${PRETTY_NAME:-Ubuntu}"
+    printf '\n-- Disk Space --\n'
+    for path in / /var /usr /boot; do
+        min_mib=$min_system_mib
+        if [[ $path == /boot ]]; then
+            min_mib=$min_boot_mib
+        fi
+        if ! available_kib=$(df -k --output=avail -- "$path" | awk 'NR == 2 {print $1}') ||
+            [[ ! $available_kib =~ ^[0-9]+$ ]]; then
+            printf 'ERROR: Free space for %s could not be read.\n' "$path" >&2
+            return 1
+        fi
+        printf '  %-5s %s MiB free | Min.: %s MiB\n' \
+            "$path" "$((available_kib / 1024))" "$min_mib"
+        if ((available_kib < min_mib * 1024)); then
+            printf 'ERROR: Not enough free space for %s.\n' "$path" >&2
+            return 1
+        fi
+    done
+    printf '\n-- System Load --\n'
+    if ! read -r _ load_5m _ < /proc/loadavg ||
+        ! cpu_count=$(nproc) ||
+        [[ ! $load_5m =~ ^[0-9]+([.][0-9]+)?$ ||
+           ! $cpu_count =~ ^[1-9][0-9]*$ ]]; then
+        printf 'ERROR: System load or number of CPUs could not be determined.\n' >&2
+        return 1
+    fi
+    if ! awk -v load="$load_5m" -v cpus="$cpu_count" -v limit="$max_load_per_cpu" '
+        BEGIN {
+            printf "  5 min. load: %.2f | CPU: %d | Load limit: %.2f\n",
+                   load, cpus, cpus * limit
+            exit (load > cpus * limit)
+        }
+    '; then
+        printf 'ERROR: System load threshold is too high. Process halted.\n' >&2
+        return 1
+    fi
+    printf '\n-- APT Indexes Refreshing --\n'
+    if timeout --kill-after=5s "$update_timeout" apt-get \
+        -o Acquire::http::Timeout=15 \
+        -o Acquire::https::Timeout=15 \
+        -o Acquire::Retries=0 \
+        -o APT::Update::Error-Mode=any \
+        update; then
+        printf 'APT Indexes Refreshed.\n'
+    else
+        update_status=$?
+        case $update_status in
+            124|137) printf 'ERROR: APT index refresh timed out.\n' >&2 ;;
+            *) printf 'ERROR: APT index refresh is failed (code %s).\n' "$update_status" >&2 ;;
+        esac
+        return 1
+    fi
+    printf '\n-- Upgrade Simulate --\n'
+    if ! apt-get -s "${upgrade_opts[@]}" upgrade; then
+        printf 'ERROR: APT operation could not be determined.\n' >&2
+        return 1
+    fi
+    printf '\n-- APT Package Upgrade --\n'
+    apt-get "${upgrade_opts[@]}" -o APT::Get::Assume-Yes=false upgrade
+echo ""
+pause
+}
+
+required_packages() {
+if ! [ -x "$(command -v curl)" ]; then
+        apt-get -y install curl
+fi
+if ! [ -x "$(command -v speedtest)" ]; then
+        apt-get -y install speedtest-cli
+fi
+if ! [ -x "$(command -v fzf)" ];then
+        apt-get -y install fzf
+fi
+}
+
 function read_input(){
 local c
 read -p "${BOLD}${WHITE}You can choose from the menu numbers${RESET} " c
@@ -261,7 +389,9 @@ case $c in
 0)about_of ;;
 1)check_indexes ;;
 2)repo_test ;;
-3)internet_speed $testfile_url ;;
+3)download_speed $testfile_url ;;
+4)internet_speed ;;
+5)ubuntu_upgrade ;;
 99)exit 0 ;;
 *)
 echo "Please select from the menu numbers"
