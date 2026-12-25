@@ -113,7 +113,7 @@ else
         "N/A"
 end
 ' <<< "$info")
-title=$(jq -r '."7" | (.icy-title // .title // .TITLE // "Not available")' <<< "$info")
+title=$(jq -r '."7" | (."icy-title" // .title // .TITLE // "Not available")' <<< "$info")
 artist=$(jq -r '."7" | (.artist // .ARTIST // "Not available")' <<< "$info")
 programme=$(jq -r '."7" | (.programme // .program // "Not available")' <<< "$info")
 idle=$(jq -r '."8" // false' <<< "$info")
