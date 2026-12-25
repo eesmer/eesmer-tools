@@ -46,6 +46,58 @@ done
 return 1
 }
 
+cleanup() {
+if [[ -n "$PLAYER_PID" ]]; then
+        kill "$PLAYER_PID" 2>/dev/null
+        wait "$PLAYER_PID" 2>/dev/null
+fi
+rm -rf -- "$RUNTIME_DIR"
+printf '\033[?25h'
+printf '\033[?1049l'
+printf '%b' "$RESET"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+get_player_info() {
+local response
+response=$(
+{
+printf '%s\n' \
+        '{"command":["get_property","volume"],"request_id":1}' \
+        '{"command":["get_property","mute"],"request_id":2}' \
+        '{"command":["get_property","pause"],"request_id":3}' \
+        '{"command":["get_property","audio-codec-name"],"request_id":4}' \
+        '{"command":["get_property","audio-params"],"request_id":5}' \
+        '{"command":["get_property","audio-bitrate"],"request_id":6}' \
+        '{"command":["get_property","metadata"],"request_id":7}' \
+        '{"command":["get_property","idle-active"],"request_id":8}' \
+        '{"command":["get_property","paused-for-cache"],"request_id":9}'
+} | socat -T 1 - "UNIX-CONNECT:$SOCKET" 2>/dev/null
+)
+
+jq -cs '
+map(select(.request_id != null and .error == "success")) | map({key: (.request_id | tostring), value: .data}) | from_entries
+' <<< "$response"
+}
+
+volume_bar() {
+local volume="$1"
+local filled=$((volume / 5))
+local i
+printf '%b' "$GREEN"
+for ((i=0; i<filled; i++)); do
+printf '█'
+done
+printf '%b' "$GRAY"
+for ((i=filled; i<20; i++)); do
+printf '░'
+done
+printf '%b' "$RESET"
+}
+
 main() {
 if [[ ! -t 0 || ! -t 1 ]]; then
 	printf 'ERROR: An interactive terminal is required.\n' >&2
