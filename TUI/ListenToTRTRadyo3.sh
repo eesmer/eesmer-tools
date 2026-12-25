@@ -98,9 +98,88 @@ done
 printf '%b' "$RESET"
 }
 
+draw_screen() {
+local info volume muted paused codec rate channels
+local bitrate title artist programme idle buffering status
+info=$(get_player_info)
+volume=$(jq -r '."1" // 0 | floor' <<< "$info")
+muted=$(jq -r '."2" // false' <<< "$info")
+paused=$(jq -r '."3" // false' <<< "$info")
+codec=$(jq -r '."4" // "N/A"' <<< "$info")
+rate=$(jq -r '."5".samplerate // "N/A"' <<< "$info")
+channels=$(jq -r '."5".channels // "N/A"' <<< "$info")
+bitrate=$(jq -r 'if ."6" then((."6" / 1000) | round | tostring) + " Kbit/s"
+else
+        "N/A"
+end
+' <<< "$info")
+title=$(jq -r '."7" | (.icy-title // .title // .TITLE // "Not available")' <<< "$info")
+artist=$(jq -r '."7" | (.artist // .ARTIST // "Not available")' <<< "$info")
+programme=$(jq -r '."7" | (.programme // .program // "Not available")' <<< "$info")
+idle=$(jq -r '."8" // false' <<< "$info")
+buffering=$(jq -r '."9" // false' <<< "$info")
+title=${title//[[:cntrl:]]/}
+artist=${artist//[[:cntrl:]]/}
+programme=${programme//[[:cntrl:]]/}
+if [[ "$info" == "{}" || -z "$info" ]]; then
+        status="${RED}Disconnected${RESET}"
+elif [[ "$idle" == "true" ]]; then
+        status="${YELLOW}Idle / Waiting${RESET}"
+elif [[ "$paused" == "true" ]]; then
+        status="${YELLOW}Paused${RESET}"
+elif [[ "$buffering" == "true" ]]; then
+        status="${YELLOW}Buffering${RESET}"
+elif [[ "$codec" == "N/A" ]]; then
+        status="${YELLOW}Connecting${RESET}"
+else
+        status="${GREEN}Playing${RESET}"
+fi
+printf '\033[H'
+printf '%b' "$CYAN"
+printf ' T R T R A D Y O 3 L I S T E N E R\033[K\n'
+printf '%b' "$RESET"
+printf ' Terminal Radio Player'
+printf '%b────────────────────────────────────────────────%b\033[K\n' "$GRAY" "$RESET"
+printf '\033[K\n'
+printf ' %b%s%b\033[K\n' "$WHITE" "$RADIO_NAME" "$RESET"
+printf ' Classical | Jazz | Rock | World Music\033[K\n'
+printf '\033[K\n'
+printf ' %-14s : %s\033[K\n' "Programme" "$programme"
+printf ' %-14s : %s\033[K\n' "Now Playing" "$title"
+printf ' %-14s : %s\033[K\n' "Artist" "$artist"
+printf '\033[K\n'
+printf '%b────────────────────────────────────────────────%b\033[K\n' "$GRAY" "$RESET"
+printf '\033[K\n'
+printf ' %-14s : %s\033[K\n' "Protocol" "HLS / HTTPS"
+printf ' %-14s : %s\033[K\n' "Audio Codec" "$codec"
+printf ' %-14s : %s Hz\033[K\n' "Sample Rate" "$rate"
+printf ' %-14s : %s\033[K\n' "Channels" "$channels"
+printf ' %-14s : %s\033[K\n' "Bitrate" "$bitrate"
+printf ' %-14s : %b\033[K\n' "Status" "$status"
+printf '\033[K\n'
+printf '%b────────────────────────────────────────────────%b\033[K\n' "$GRAY" "$RESET"
+printf '\033[K\n'
+printf ' Volume : '
+printf ' Volume : '
+if [[ "$muted" == "true" ]]; then
+        printf '%bMUTED%b' "$YELLOW" "$RESET"
+else
+        volume_bar "$volume"
+        printf ' %s%%' "$volume"
+fi
+printf '\033[K\n\n'
+printf '%b────────────────────────────────────────────────%b\033[K\n' "$GRAY" "$RESET"
+printf ' [+] Volume Up     [-] Volume Down\033[K\n'
+printf ' [M] Mute          [SPACE] Pause / Resume\033[K\n'
+printf ' [R] Reconnect     [Q] Quit\033[K\n'
+printf '%b────────────────────────────────────────────────%b\033[K\n' "$GRAY" "$RESET"
+printf ' %s\033[K\n' "$(date '+%d.%m.%Y | %H:%M:%S')"
+printf '\033[J'
+}
+
 main() {
 if [[ ! -t 0 || ! -t 1 ]]; then
-	printf 'ERROR: An interactive terminal is required.\n' >&2
+        printf 'ERROR: An interactive terminal is required.\n' >&2
         return 1
 fi
 if ! start_player; then
@@ -113,13 +192,14 @@ printf '\033[?25l'
 printf '\033[2J'
 local key
 while kill -0 "$PLAYER_PID" 2>/dev/null; do
-key=""
-IFS= read -rsn1 -t 1 key
-case "$key" in
-	'+'|'=')
-		mpv_command '{"command":["add","volume",5]}' >/dev/null
-		;;
-	'-')
+        draw_screen
+        key=""
+        IFS= read -rsn1 -t 1 key
+        case "$key" in
+                '+'|'=')
+                mpv_command '{"command":["add","volume",5]}' >/dev/null
+                ;;
+        '-')
                 mpv_command '{"command":["add","volume",-5]}' >/dev/null
                 ;;
         m|M)
